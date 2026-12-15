@@ -1,0 +1,11 @@
+{
+  "name": "claudia-peek",
+  "owner": { "name": "duke-arioch" },
+  "plugins": [
+    {
+      "name": "claudia-peek",
+      "source": "./",
+      "description": "Claudia by anabology peeks over the prompt box and acts out what Claude is doing"
+    }
+  ]
+}
