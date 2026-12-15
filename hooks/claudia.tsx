@@ -1,7 +1,7 @@
 import type { ClientModule, ClientPointerEvent } from 'claude-code'
 
-import { CLIPS, HEIGHT, PALETTE, WIDTH } from './frames'
-import type { Pose } from './frames'
+import { CLIPS, EYE, HEIGHT, PALETTE, WIDTH } from './frames'
+import type { Pose, Rect } from './frames'
 
 export type Look = Pose | 'hidden'
 
@@ -16,11 +16,25 @@ const HOLD_MS = 900
 const BOUNCE = 1.7
 /** How far from the middle of her nose a click still lands on it, in sprite pixels. */
 const NOSE_REACH = 4.5
+/** This close to it, she narrows her eyes. */
+const WARY_REACH = 10
+/** How far off an eye's middle the mouse is before that eye turns. */
+const TURN = 2
+const SLANT = 0.4
+const EYES = [-4, 4] as const
+/** She loses interest in a mouse that rests, and looks after one that left. */
+const STARE_MS = 4_000
+const GLANCE_MS = 800
 // Blank sprite rows on top, where the rise overshoots (by a tenth of the way at this BOUNCE).
 const HEADROOM = Math.ceil(HEIGHT / 10)
 
 export const COLUMNS = WIDTH * PX
 export const ROWS = (HEIGHT + HEADROOM) * PY
+
+type Point = { x: number; y: number }
+type Turn = -1 | 0 | 1
+type Gaze = { across: readonly Turn[]; down: Turn; isWary: boolean }
+type Seen = Point & { until: number }
 
 type View = {
   wanted: Look
@@ -32,6 +46,7 @@ type View = {
   /** Sprite pixels below her resting place: HEIGHT is out of sight. */
   sunk: number
   frame: number
+  gaze: Gaze | null
 }
 
 const DOWN: View = {
@@ -43,6 +58,7 @@ const DOWN: View = {
   turnedFrom: HEIGHT,
   sunk: HEIGHT,
   frame: 0,
+  gaze: null,
 }
 
 const easeOutBack = (t: number) => 1 + (BOUNCE + 1) * (t - 1) ** 3 + BOUNCE * (t - 1) ** 2
@@ -53,7 +69,58 @@ function sunkAt(isUp: boolean, from: number, elapsed: number): number {
   return Math.round(isUp ? from * (1 - easeOutBack(t)) : from + (HEIGHT - from) * t ** 2)
 }
 
-function tick(view: View, now: number, isStill: boolean): View {
+/** An eye stays in the middle when the mouse is mostly the other way off, so a far one never crosses her eyes. */
+const turn = (off: number, otherWay: number): Turn =>
+  Math.abs(off) <= Math.max(TURN, Math.abs(otherWay) * SLANT) ? 0 : off < 0 ? -1 : 1
+
+/** Each eye turns by itself, so a mouse on her nose leaves her cross-eyed. */
+function gazeAt(pose: Pose, frame: number, sunk: number, seen: Point | null): Gaze | null {
+  const nose = CLIPS[pose].noses[frame]
+  const eyes = CLIPS[pose].eyes[frame]
+  if (seen === null || nose === undefined || !eyes) {
+    return null
+  }
+  const x = seen.x - nose[0]
+  const y = seen.y - sunk
+  const below = y - eyes[0] - eyes[1] / 2
+
+  return {
+    across: EYES.map(eye => turn(x - eye, below)),
+    down: turn(below, x),
+    isWary: Math.hypot(x, y - nose[1]) <= WARY_REACH,
+  }
+}
+
+const isSameGaze = (a: Gaze | null, b: Gaze | null) => JSON.stringify(a) === JSON.stringify(b)
+
+/** Her eyes on the mouse, drawn over the ones in the frame. */
+function watching({ pose, frame, gaze }: View): Rect[] {
+  const nose = CLIPS[pose].noses[frame]
+  const eyes = CLIPS[pose].eyes[frame]
+  if (gaze === null || nose === undefined || !eyes) {
+    return []
+  }
+  const { across, down, isWary } = gaze
+  const lid = eyes[0] + (isWary ? 1 : 0)
+  const rows = eyes[1] - (isWary ? 1 : 0)
+  const tall = down === 0 ? rows : Math.max(2, rows - 1)
+  const top = lid + 1 + (down === 1 ? rows - tall : 0)
+
+  return EYES.flatMap((eye, i): Rect[] => {
+    const left = nose[0] + eye - 2
+    const iris = left + 1 + (across[i] ?? 0)
+
+    return [
+      ...(isWary ? [[left, lid - 1, 4, 1, EYE.skinlo] as const] : []),
+      [left, lid, 4, 1, EYE.ink],
+      [left, lid + 1, 4, rows, EYE.white],
+      [iris, top, 2, tall, EYE.iris],
+      [iris, top, 1, 1, EYE.glint],
+    ]
+  })
+}
+
+function tick(view: View, now: number, isStill: boolean, seen: Point | null): View {
   const { wanted } = view
   const isUp = wanted !== 'hidden'
   const isOutOfSight = view.sunk === HEIGHT
@@ -75,20 +142,27 @@ function tick(view: View, now: number, isStill: boolean): View {
   const frame = isStill ? 0 : (order[Math.floor((now - poseSince) / frameMs) % order.length] ?? 0)
   const sunk = isStill ? (isUp ? 0 : HEIGHT) : sunkAt(isUp, turnedFrom, now - turnedAt)
 
-  const isSame = !isTurning && !isSwitching && frame === view.frame && sunk === view.sunk
+  const gaze = isStill ? null : gazeAt(pose, frame, sunk, seen)
 
-  return isSame ? view : { wanted, pose, poseSince, isUp, turnedAt, turnedFrom, sunk, frame }
+  const isSame =
+    !isTurning && !isSwitching && frame === view.frame && sunk === view.sunk && isSameGaze(gaze, view.gaze)
+
+  return isSame ? view : { wanted, pose, poseSince, isUp, turnedAt, turnedFrom, sunk, frame, gaze }
 }
 
-function isOnNose({ pose, frame, sunk }: View, { x, y, fine }: ClientPointerEvent): boolean {
+/** Where the mouse is in sprite pixels, her headroom taken off. */
+const pointOf = ({ x, y, fine }: ClientPointerEvent): Point => ({
+  x: (fine?.x ?? x + 0.5) / PX - 0.5,
+  y: (fine?.y ?? y + 0.5) / PY - 0.5 - HEADROOM,
+})
+
+function isOnNose({ pose, frame, sunk }: View, { x, y }: Point): boolean {
   const nose = CLIPS[pose].noses[frame]
   if (nose === undefined || sunk === HEIGHT) {
     return false
   }
-  const across = (fine?.x ?? x + 0.5) / PX - (nose[0] + 0.5)
-  const down = (fine?.y ?? y + 0.5) / PY - (HEADROOM + sunk + nose[1] + 0.5)
 
-  return Math.hypot(across, down) <= NOSE_REACH
+  return Math.hypot(x - nose[0], y - sunk - nose[1]) <= NOSE_REACH
 }
 
 const Claudia: ClientModule<{ pose: Look }, View> = ({ pose: wanted }, surface) => {
@@ -97,19 +171,32 @@ const Claudia: ClientModule<{ pose: Look }, View> = ({ pose: wanted }, surface) 
 
   if (surface.state === undefined) {
     let now = 0
+    let seen: Seen | null = null
     surface.every(TICK_MS, () => {
       now += TICK_MS
       const before = surface.state ?? DOWN
-      const after = tick(before, now, surface.isMotionReduced)
+      if (seen !== null && now >= seen.until) {
+        seen = null
+      }
+      const after = tick(before, now, surface.isMotionReduced, seen)
       if (after !== before) {
         surface.setState(after)
       }
     })
     surface.onPointer(event => {
+      if (event.type === 'leave') {
+        seen = seen && { ...seen, until: now + GLANCE_MS }
+      }
+      // Both carry the place of the last move, not where the mouse is.
+      if (event.type === 'leave' || event.type === 'enter') {
+        return
+      }
+      const point = pointOf(event)
+      seen = { ...point, until: now + STARE_MS }
       const before = surface.state ?? DOWN
-      if (event.type === 'down' && event.button === 'left' && isOnNose(before, event)) {
+      if (event.type === 'down' && event.button === 'left' && isOnNose(before, point)) {
         // Started here as well as by the mood that comes back, so she flinches at once, and at every boop in a row.
-        surface.setState({ ...before, pose: 'boop', poseSince: now, frame: 0 })
+        surface.setState({ ...before, pose: 'boop', poseSince: now, frame: 0, gaze: null })
         surface.post('boop')
       }
     })
@@ -118,7 +205,7 @@ const Claudia: ClientModule<{ pose: Look }, View> = ({ pose: wanted }, surface) 
     surface.setState({ ...view, wanted })
   }
 
-  const rects = view.sunk === HEIGHT ? [] : (CLIPS[view.pose].frames[view.frame] ?? [])
+  const rects = view.sunk === HEIGHT ? [] : [...(CLIPS[view.pose].frames[view.frame] ?? []), ...watching(view)]
 
   return (
     <Box width={COLUMNS} height={ROWS} overflow="hidden">

@@ -3,7 +3,7 @@ import { describe, expect, mock, test } from 'claude-code/testing'
 import type { Engine, Mounted, Plugin } from 'claude-code/testing'
 
 import { ROWS } from './claudia'
-import { CLIPS, HEIGHT, PALETTE } from './frames'
+import { CLIPS, EYE, HEIGHT, PALETTE } from './frames'
 import type { Pose } from './frames'
 import { IDLE, nextExpiry, poseAt, step } from './mood'
 import type { Mood, MoodEvent } from './mood'
@@ -156,7 +156,7 @@ type Cell = Mounted<'desktop', 'BesidePrompt'>
 
 const isDrawn = async (ui: Cell) => (await ui.findAll({ type: 'Box', in: 'claudia' })).length > 1
 
-/** The poses with a frame that is exactly what is drawn, at rest. */
+/** The poses with a frame that is exactly what is drawn, at rest, whatever her eyes are doing over it. */
 async function posesDrawn(ui: Cell): Promise<Pose[]> {
   const [, ...pixels] = await ui.findAll({ type: 'Box', in: 'claudia' })
   const drawn = pixels.map(({ props }) => [props.left, props.top, props.width, props.height, props.backgroundColor])
@@ -171,7 +171,7 @@ async function posesDrawn(ui: Cell): Promise<Pose[]> {
         PALETTE[color],
       ])
 
-      return drawn.length > 0 && JSON.stringify(expected) === JSON.stringify(drawn)
+      return drawn.length > 0 && JSON.stringify(expected) === JSON.stringify(drawn.slice(0, expected.length))
     }),
   )
 }
@@ -338,15 +338,15 @@ describe('drawn', () => {
   })
 })
 
+const HEADROOM = Math.ceil(HEIGHT / 10)
+const at = ([x, y]: readonly [number, number], aside = 0, below = 0) => {
+  const fine = { x: ((x + 0.5 + aside) * 3) / 8, y: ((HEADROOM + y + 0.5 + below) * 3) / 16 }
+
+  return { x: Math.floor(fine.x), y: Math.floor(fine.y), fine, in: 'claudia' }
+}
+const nose = CLIPS.peek.noses[0] ?? [0, 0]
+
 describe('booped', () => {
-  const HEADROOM = Math.ceil(HEIGHT / 10)
-  const at = ([x, y]: readonly [number, number], aside = 0) => {
-    const fine = { x: ((x + 0.5 + aside) * 3) / 8, y: ((HEADROOM + y + 0.5) * 3) / 16 }
-
-    return { x: Math.floor(fine.x), y: Math.floor(fine.y), fine, in: 'claudia' }
-  }
-  const nose = CLIPS.peek.noses[0] ?? [0, 0]
-
   function booping($: Engine, on: On) {
     const { clock } = engine($, on)
     const played: string[] = []
@@ -397,7 +397,7 @@ describe('booped', () => {
     await ui.unmount()
   })
 
-  test('a click beside it, another button or a passing pointer does nothing', async ($, on) => {
+  test('a click beside it, another button or a passing pointer is no boop', async ($, on) => {
     const { clock, played } = booping($, on)
     const ui = await $.ui.mount({ ...CELL, surface: 'desktop' })
     await ui.advance(SETTLED_MS)
@@ -416,6 +416,80 @@ describe('booped', () => {
     const woken = step(idle, { type: 'booped' }, SLEEPY_MS)
     expect(poseAt(woken, SLEEPY_MS)).toBe('boop')
     expect(poseAt(woken, SLEEPY_MS + 2_400)).toBe('peek')
+  })
+})
+
+describe('watching', () => {
+  /** How far each iris drawn over the frame stands from the middle of its eye, left eye first; none while she looks elsewhere. */
+  async function irises(ui: Cell): Promise<number[]> {
+    const boxes = await ui.findAll({ type: 'Box', in: 'claudia' })
+    const lastFramed = boxes.findLastIndex(({ props }) => props.backgroundColor === PALETTE[EYE.white] && props.width === (4 * 3) / 8)
+    const isOver = boxes.length - 1 - lastFramed === 2
+
+    return isOver
+      ? boxes
+          .filter(({ props }) => props.backgroundColor === PALETTE[EYE.iris] && props.width === (2 * 3) / 8)
+          .slice(-2)
+          .map(({ props }, i) => (Number(props.left) * 8) / 3 - (nose[0] + [-5, 3][i]!))
+      : []
+  }
+
+  async function watched($: Engine, on: On) {
+    const made = engine($, on)
+    const ui = await $.ui.mount({ ...CELL, surface: 'desktop' })
+    await ui.advance(SETTLED_MS)
+    const look = async (aside: number, below = 0) => {
+      await ui.pointer({ ...at(nose, aside, below), type: 'move' })
+      await ui.advance(40)
+
+      return irises(ui)
+    }
+
+    return { ...made, ui, look }
+  }
+
+  test('her eyes follow the mouse, and cross only at her nose', async ($, on) => {
+    const { ui, look } = await watched($, on)
+    expect(await irises(ui)).toEqual([])
+    expect(await look(-15)).toEqual([-1, -1])
+    expect(await look(15)).toEqual([1, 1])
+    expect(await look(0)).toEqual([1, -1])
+    expect(await look(0, -16)).toEqual([0, 0])
+    await ui.unmount()
+  })
+
+  test('she looks after a mouse that left, then goes back to what she did', async ($, on) => {
+    const { ui, look } = await watched($, on)
+    await look(15)
+    await ui.pointer({ ...at(nose, 15), type: 'leave' })
+    await ui.advance(400)
+    expect(await irises(ui)).toEqual([1, 1])
+    await ui.advance(440)
+    expect(await irises(ui)).toEqual([])
+    await ui.unmount()
+  })
+
+  test('a mouse that rests on her bores her until it moves', async ($, on) => {
+    const { ui, look } = await watched($, on)
+    await look(-15)
+    await ui.advance(4_000)
+    expect(await irises(ui)).toEqual([])
+    expect(await look(-14)).toEqual([-1, -1])
+    await ui.unmount()
+  })
+
+  test('asleep, or with less motion, she does not watch', async ($, on) => {
+    const { ui, look, clock, start, end } = await watched($, on)
+    await ui.setMotionReduced(true)
+    expect(await look(-15)).toEqual([])
+    await ui.setMotionReduced(false)
+    await start()
+    await end(0)
+    await clock.advance(SLEEPY_MS)
+    await ui.advance(SETTLED_MS)
+    expect(await posesDrawn(ui)).toContain('sleep')
+    expect(await look(-15)).toEqual([])
+    await ui.unmount()
   })
 })
 

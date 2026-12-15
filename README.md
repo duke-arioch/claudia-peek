@@ -36,6 +36,7 @@ She draws only in the desktop app's Code tab, not in a terminal or on a phone. S
 | A turn of a minute or more ends well | dances |
 | Nothing happens for 10 minutes | falls asleep |
 | Claude waits for you | chimes and calls you over |
+| Your mouse is over her | watches it, warily near her nose |
 | You click her nose | objects |
 
 ## Commands
