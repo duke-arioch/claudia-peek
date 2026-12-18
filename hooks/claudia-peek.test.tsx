@@ -3,7 +3,7 @@ import { describe, expect, mock, test } from 'claude-code/testing'
 import type { Engine, Mounted, Plugin } from 'claude-code/testing'
 
 import { ROWS } from './claudia'
-import { CLIPS, EYE, HEIGHT, PALETTE } from './frames'
+import { CLIPS, EYE, HEIGHT, MOUTHS, PALETTE } from './frames'
 import type { Pose } from './frames'
 import { IDLE, nextExpiry, poseAt, step } from './mood'
 import type { Mood, MoodEvent } from './mood'
@@ -347,17 +347,19 @@ const at = ([x, y]: readonly [number, number], aside = 0, below = 0) => {
 const nose = CLIPS.peek.noses[0] ?? [0, 0]
 
 describe('booped', () => {
-  function booping($: Engine, on: On) {
+  function booping($: Engine, on: On, { startsAt = Promise.resolve() } = {}) {
     const { clock } = engine($, on)
     const played: string[] = []
     let hush = () => {}
-    on('process.run', async (_, e) => {
+    on('process.spawn', async function* (_, e) {
       played.push(JSON.stringify(e))
+      await startsAt
+      yield { stream: 'stdout', text: '1\r\n' }
       await new Promise<void>(resolve => {
         hush = resolve
       })
 
-      return { value: { exitCode: 0, stdout: '', stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }
+      return { value: { code: 0, signal: null } }
     })
 
     return { clock, played, hush: () => hush() }
@@ -395,6 +397,47 @@ describe('booped', () => {
     await ui.advance(2_400)
     expect(await posesDrawn(ui)).toContain('peek')
     await ui.unmount()
+  })
+
+  test('her mouth follows the line from when the sound starts, and rests after it', async ($, on) => {
+    let start = () => {}
+    const startsAt = new Promise<void>(resolve => {
+      start = resolve
+    })
+    const { clock, hush } = booping($, on, { startsAt })
+    const [patch] = MOUTHS.X
+    const mouthsDrawn = async () =>
+      (await ui.findAll({ type: 'Box', in: 'claudia' })).filter(
+        ({ props }) =>
+          patch !== undefined &&
+          props.backgroundColor === PALETTE[patch[4]] &&
+          props.width === (patch[2] * 3) / 8 &&
+          props.height === (patch[3] * 3) / 16,
+      ).length
+    const ui = await $.ui.mount({ ...CELL, surface: 'desktop' })
+    await ui.advance(SETTLED_MS)
+    await ui.pointer({ ...at(nose), type: 'down', button: 'left' })
+    await clock.settle()
+    await ui.advance(400)
+    expect(await mouthsDrawn()).toBe(0)
+
+    start()
+    await clock.settle()
+    await ui.advance(400)
+    expect(await mouthsDrawn()).toBe(1)
+    await ui.advance(2_400)
+    expect(await mouthsDrawn()).toBe(0)
+    hush()
+    await clock.settle()
+    await ui.unmount()
+  })
+
+  test('a mouth goes only where her face is in front', () => {
+    expect(CLIPS.facepalm.mouths.every(at => at === null)).toBe(true)
+    expect(CLIPS.peek.mouths.every(at => at !== null)).toBe(true)
+    for (const { frames, mouths } of Object.values(CLIPS)) {
+      expect(mouths).toHaveLength(frames.length)
+    }
   })
 
   test('a click beside it, another button or a passing pointer is no boop', async ($, on) => {
@@ -497,13 +540,14 @@ describe('heard', () => {
   function listening($: Engine, on: On, { hasPowerShell = true } = {}) {
     const { clock } = engine($, on)
     const played: unknown[] = []
-    on('process.run', (_, e) => {
+    on('process.spawn', async function* (_, e) {
       if (!hasPowerShell) {
         throw new Error('not found')
       }
       played.push(e)
+      yield { stream: 'stdout', text: '1\r\n' }
 
-      return { value: { exitCode: 0, stdout: '', stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }
+      return { value: { code: 0, signal: null } }
     })
     on('audio.play', (_, e) => {
       played.push(e)

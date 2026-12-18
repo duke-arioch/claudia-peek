@@ -1,7 +1,7 @@
 import type { EngineInterface, Register, Timer } from 'claude-code'
 
 import { COLUMNS, ROWS } from './claudia'
-import type { Look } from './claudia'
+import type { Look, Said } from './claudia'
 import { CLIPS } from './frames'
 import type { Pose } from './frames'
 import { IDLE, nextExpiry, poseAt, step } from './mood'
@@ -31,6 +31,8 @@ let alarm: Timer | undefined
 let spoken = 0
 let boops = 0
 let isSqueaking = false
+let said: Said | null = null
+let lines = 0
 
 async function refresh($: EngineInterface, event?: MoodEvent): Promise<void> {
   const now = await $.clock.now()
@@ -64,8 +66,14 @@ const SOUNDS = {
 type Sound = keyof typeof SOUNDS
 const PLAY_ON_WINDOWS = [
   ...['powershell.exe', '-NoProfile', '-NonInteractive', '-WindowStyle', 'Hidden', '-Command'],
-  '(New-Object System.Media.SoundPlayer $env:CLAUDIA_SOUND).PlaySync()',
+  // PowerShell takes from a quarter second to most of one to start, so it says when the sound does.
+  '$p = New-Object System.Media.SoundPlayer $env:CLAUDIA_SOUND; $p.Load(); [Console]::Out.WriteLine(1); $p.PlaySync()',
 ]
+
+function say($: EngineInterface, line?: string): void {
+  said = line === undefined ? null : { line, n: ++lines }
+  $.ui.invalidate('ui.render')
+}
 
 /**
  * On Windows `$.audio.play` is left to the desktop app, which may play it only for the session in view,
@@ -73,10 +81,22 @@ const PLAY_ON_WINDOWS = [
  */
 async function play($: EngineInterface, name: string): Promise<void> {
   const asset = `sounds/${name}.wav`
+  let isPlaying = false
   try {
-    await $.process.run(PLAY_ON_WINDOWS, { env: { CLAUDIA_SOUND: `${$.plugin.root}/${asset}` } })
+    const player = $.process.spawn({ argv: PLAY_ON_WINDOWS, env: { CLAUDIA_SOUND: `${$.plugin.root}/${asset}` } })
+    for await (const { stream } of player) {
+      if (stream === 'stdout' && !isPlaying) {
+        isPlaying = true
+        say($, name)
+      }
+    }
   } catch {
-    await $.audio.play({ asset }).catch(() => {})
+    if (!isPlaying) {
+      say($, name)
+      await $.audio.play({ asset }).catch(() => {})
+    }
+  } finally {
+    say($)
   }
 }
 
@@ -217,7 +237,7 @@ export const register: Register = on => {
     return (
       <Box width={0}>
         <Box position="absolute" anchor="above" right={INSET} bottom={-TUCK} width={COLUMNS} height={ROWS}>
-          <Client key="claudia" module="./claudia.tsx" props={{ pose }} />
+          <Client key="claudia" module="./claudia.tsx" props={{ pose, said }} />
         </Box>
       </Box>
     )

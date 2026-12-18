@@ -1,9 +1,13 @@
 import type { ClientModule, ClientPointerEvent } from 'claude-code'
 
-import { CLIPS, EYE, HEIGHT, PALETTE, WIDTH } from './frames'
-import type { Pose, Rect } from './frames'
+import { CLIPS, EYE, HEIGHT, MOUTHS, PALETTE, WIDTH } from './frames'
+import type { Pose, Rect, Shape } from './frames'
+import { LIPS } from './lips'
 
 export type Look = Pose | 'hidden'
+/** A line that started playing: `n` tells this one from the last time she said it. */
+export type Said = { line: string; n: number }
+type Speech = Said & { since: number }
 
 // Desktop draws a column as 8 CSS pixels and a row as 16, so a sprite pixel is 3 of them both ways.
 const PX = 3 / 8
@@ -47,6 +51,9 @@ type View = {
   sunk: number
   frame: number
   gaze: Gaze | null
+  heard: Said | null
+  speech: Speech | null
+  mouth: Shape | null
 }
 
 const DOWN: View = {
@@ -59,6 +66,9 @@ const DOWN: View = {
   sunk: HEIGHT,
   frame: 0,
   gaze: null,
+  heard: null,
+  speech: null,
+  mouth: null,
 }
 
 const easeOutBack = (t: number) => 1 + (BOUNCE + 1) * (t - 1) ** 3 + BOUNCE * (t - 1) ** 2
@@ -92,6 +102,27 @@ function gazeAt(pose: Pose, frame: number, sunk: number, seen: Point | null): Ga
 }
 
 const isSameGaze = (a: Gaze | null, b: Gaze | null) => JSON.stringify(a) === JSON.stringify(b)
+
+/** Which mouth the line wants this long into it; none before it starts or after its last cue. */
+function mouthAt(speech: Speech | null, now: number): Shape | null {
+  const cues = speech === null ? undefined : LIPS[speech.line]
+  if (speech === null || cues === undefined) {
+    return null
+  }
+  const at = cues.findLastIndex(([ms]) => ms <= now - speech.since)
+
+  return at < 0 || at === cues.length - 1 ? null : (cues[at]?.[1] ?? null)
+}
+
+/** Her mouth on the line, drawn over the one in the frame, unless something is in front of it. */
+function speaking({ pose, frame, mouth }: View): Rect[] {
+  const at = CLIPS[pose].mouths[frame]
+  if (mouth === null || !at) {
+    return []
+  }
+
+  return MOUTHS[mouth].map(([x, y, width, height, color]) => [at[0] + x, at[1] + y, width, height, color] as const)
+}
 
 /** Her eyes on the mouse, drawn over the ones in the frame. */
 function watching({ pose, frame, gaze }: View): Rect[] {
@@ -144,10 +175,20 @@ function tick(view: View, now: number, isStill: boolean, seen: Point | null): Vi
 
   const gaze = isStill ? null : gazeAt(pose, frame, sunk, seen)
 
-  const isSame =
-    !isTurning && !isSwitching && frame === view.frame && sunk === view.sunk && isSameGaze(gaze, view.gaze)
+  const { heard } = view
+  const speech = heard !== null && heard.n !== view.speech?.n ? { ...heard, since: now } : view.speech
+  const mouth = isStill ? null : mouthAt(speech, now)
 
-  return isSame ? view : { wanted, pose, poseSince, isUp, turnedAt, turnedFrom, sunk, frame, gaze }
+  const isSame =
+    !isTurning &&
+    !isSwitching &&
+    frame === view.frame &&
+    sunk === view.sunk &&
+    isSameGaze(gaze, view.gaze) &&
+    speech === view.speech &&
+    mouth === view.mouth
+
+  return isSame ? view : { wanted, pose, poseSince, isUp, turnedAt, turnedFrom, sunk, frame, gaze, heard, speech, mouth }
 }
 
 /** Where the mouse is in sprite pixels, her headroom taken off. */
@@ -165,7 +206,7 @@ function isOnNose({ pose, frame, sunk }: View, { x, y }: Point): boolean {
   return Math.hypot(x - nose[0], y - sunk - nose[1]) <= NOSE_REACH
 }
 
-const Claudia: ClientModule<{ pose: Look }, View> = ({ pose: wanted }, surface) => {
+const Claudia: ClientModule<{ pose: Look; said: Said | null }, View> = ({ pose: wanted, said }, surface) => {
   const { Box } = surface.elements
   const view = surface.state ?? DOWN
 
@@ -201,11 +242,12 @@ const Claudia: ClientModule<{ pose: Look }, View> = ({ pose: wanted }, surface) 
       }
     })
   }
-  if (surface.state === undefined || view.wanted !== wanted) {
-    surface.setState({ ...view, wanted })
+  if (surface.state === undefined || view.wanted !== wanted || view.heard?.n !== said?.n) {
+    surface.setState({ ...view, wanted, heard: said })
   }
 
-  const rects = view.sunk === HEIGHT ? [] : [...(CLIPS[view.pose].frames[view.frame] ?? []), ...watching(view)]
+  const rects =
+    view.sunk === HEIGHT ? [] : [...(CLIPS[view.pose].frames[view.frame] ?? []), ...speaking(view), ...watching(view)]
 
   return (
     <Box width={COLUMNS} height={ROWS} overflow="hidden">
