@@ -55,7 +55,7 @@ const record = ($: EngineInterface, event?: MoodEvent): Promise<void> =>
 
 const CHIME = 'chime'
 const LINES = ['got-a-second', 'tag', 'mirror']
-const BOOPS = ['boop', 'boop-nose', 'boop-again', 'boop-fine']
+const BOOPS = ['boop-nose', 'boop-again', 'boop-limited']
 const SOUNDS = {
   voice: 'Claudia will speak up when Claude needs you. She sounds like this.',
   chime: 'Claudia will chime when Claude needs you. It sounds like this.',

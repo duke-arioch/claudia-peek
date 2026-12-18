@@ -378,7 +378,7 @@ describe('booped', () => {
     expect(await posesDrawn(ui)).toEqual(['boop'])
     await clock.settle()
     expect(played).toHaveLength(1)
-    expect(played[0]).toContain('/sounds/boop.wav')
+    expect(played[0]).toContain('/sounds/boop-nose.wav')
 
     await ui.pointer({ ...at(CLIPS.boop.noses[0] ?? nose), type: 'down', button: 'left' })
     await clock.settle()
@@ -388,7 +388,7 @@ describe('booped', () => {
     await ui.pointer({ ...at(CLIPS.boop.noses[0] ?? nose), type: 'down', button: 'left' })
     await clock.settle()
     expect(played).toHaveLength(2)
-    expect(played[1]).toContain('/sounds/boop-nose.wav')
+    expect(played[1]).toContain('/sounds/boop-again.wav')
     hush()
 
     await clock.advance(2_400)

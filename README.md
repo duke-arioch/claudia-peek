@@ -57,4 +57,4 @@ She draws only in the desktop app's Code tab, not in a terminal or on a phone. S
 
 Claudia is an open character by anabology ([claudia.gallery](https://claudia.gallery)). This is a fan-made mod, not an official Claudia or anabology release.
 
-The code and pixel art were made with Claude. Her voice is AI-generated: an original voice designed with Qwen3-TTS, not a copy of the voice in the films.
+The code and pixel art were made with Claude. Her voice is AI-generated. On this `film-voice` branch it is copied with Qwen3-TTS from her spoken lines in FABLE, so it stays on this computer: claudia.gallery/use says the films' voice can't be shared. Its sounds were recorded outside `tools/voice.py`, which still makes the original voice that `main` ships.
